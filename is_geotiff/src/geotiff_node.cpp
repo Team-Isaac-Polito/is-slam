@@ -38,6 +38,7 @@
 #include <rclcpp/wait_for_message.hpp>
 
 #include <memory>
+#include <mutex>
 #include <boost/algorithm/string.hpp>
 
 #include <geometry_msgs/msg/quaternion.hpp>
@@ -81,7 +82,10 @@ public:
     this->declare_parameter<bool>("use_map_topic", false);
     this->get_parameter("use_map_topic", use_map_topic_);
 
-    if (use_map_topic_) {} else {
+    if (use_map_topic_) {
+      map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
+        "map", 1, std::bind(&MapGenerator::mapCallback, this, std::placeholders::_1));
+    } else {
       map_service_client_ = this->create_client<nav_msgs::srv::GetMap>("map");
     }
     path_service_client_ = this->create_client<is_nav_msgs::srv::GetRobotTrajectory>("trajectory");
@@ -124,7 +128,19 @@ public:
 
   ~MapGenerator() = default;
 
-  void writeGeotiff(bool completed)
+  void mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
+  {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    latest_map_ = msg;
+  }
+
+  void saveOnShutdown()
+  {
+    RCLCPP_INFO(this->get_logger(), "GeotiffNode: Saving final GeoTIFF on shutdown");
+    this->writeGeotiff(true, true);
+  }
+
+  void writeGeotiff(bool completed, bool use_cached_only = false)
   {
     auto start_time = this->now();
 
@@ -133,12 +149,21 @@ public:
     auto request = std::make_shared<nav_msgs::srv::GetMap::Request>();
 
     if (use_map_topic_) {
-      nav_msgs::msg::OccupancyGrid map_msg;
-      received_map = rclcpp::wait_for_message<nav_msgs::msg::OccupancyGrid>(map_msg, this->shared_from_this(), "map", std::chrono::seconds(4));
-      if (received_map) {
-        map = std::make_shared<nav_msgs::msg::OccupancyGrid>(map_msg);
-      } 
-    } else {
+      {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        if (latest_map_) {
+          map = latest_map_;
+          received_map = true;
+        }
+      }
+      if (!received_map && !use_cached_only && rclcpp::ok()) {
+        nav_msgs::msg::OccupancyGrid map_msg;
+        received_map = rclcpp::wait_for_message<nav_msgs::msg::OccupancyGrid>(map_msg, this->shared_from_this(), "map", std::chrono::seconds(4));
+        if (received_map) {
+          map = std::make_shared<nav_msgs::msg::OccupancyGrid>(map_msg);
+        }
+      }
+    } else if (!use_cached_only && rclcpp::ok()) {
       if (map_service_client_->wait_for_service(std::chrono::seconds(4))) {
         auto response = map_service_client_->async_send_request(request);
         if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), response) == rclcpp::FutureReturnCode::SUCCESS) {
@@ -231,6 +256,9 @@ private:
   bool use_map_topic_;
 
   rclcpp::Client<nav_msgs::srv::GetMap>::SharedPtr map_service_client_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+  nav_msgs::msg::OccupancyGrid::SharedPtr latest_map_;
+  std::mutex map_mutex_;
   rclcpp::Client<is_nav_msgs::srv::GetRobotTrajectory>::SharedPtr path_service_client_;
 
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sys_cmd_sub_;
@@ -254,6 +282,8 @@ int main(int argc, char** argv)
   auto node = std::make_shared<is_geotiff::MapGenerator>();
 
   rclcpp::spin(node);
+
+  node->saveOnShutdown();
 
   rclcpp::shutdown();
   return 0;

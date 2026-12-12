@@ -55,7 +55,7 @@ public:
   //virtual void drawPath(const Eigen::Vector3f& start, const std::vector<Eigen::Vector2f>& points) = 0;
 
   inline virtual void drawPath(const Eigen::Vector3f& start, const std::vector<Eigen::Vector2f>& points){
-      drawPath(start, points, 120,0,240);
+      drawPath(start, points, 120, 0, 140);
   }
   virtual void drawPath(const Eigen::Vector3f& start, const std::vector<Eigen::Vector2f>& points, int color_r, int color_g, int color_b) = 0;
 
