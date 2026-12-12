@@ -485,7 +485,7 @@ void GeotiffWriter::drawPath( const Eigen::Vector3f &start, const std::vector<Ei
 
   QPen pen( qPainter.pen());
   pen.setColor( QColor( color_r, color_g, color_b ));
-  pen.setWidth( 3 );
+  pen.setWidthF( std::max(1.5, static_cast<double>(pixelsPerGeoTiffMeter) * 0.02) );
 
   qPainter.setPen( pen );
 
@@ -510,92 +510,108 @@ std::string GeotiffWriter::getBasePathAndFileName() const
 
 void GeotiffWriter::writeGeotiffImage(bool completed)
 {
-  //Only works with recent Qt versions
-  //QDateTime now (QDateTime::currentDateTimeUtc());
-  //std::string current_time_string = now.toString(Qt::ISODate).toStdString();
-  std::string complete_file_string;
-  if (completed) {
-    complete_file_string = map_file_path_ + "/" + map_file_name_;
-  }
-  else {
-    auto t = std::time(nullptr);
-    auto tm = *std::localtime(&t);
-    std::stringstream start_ss;
-    start_ss <<  std::put_time(&tm, "%Y-%m-%d");
-    
-    complete_file_string = map_file_path_ + "/autosave";
-    std::error_code error;
-    if(!fs::exists(complete_file_string.c_str())) {
-      fs::create_directory(complete_file_string.c_str(), error);
-      if (error) {
-        RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Can't create autosave folder");
-        return;
-      }
-    }
+  (void)completed;
+  auto t = std::time(nullptr);
+  auto tm = *std::localtime(&t);
+  std::stringstream start_ss;
+  start_ss << std::put_time(&tm, "%Y-%m-%d");
 
-    complete_file_string += "/" + start_ss.str();
-    if(!fs::exists(complete_file_string.c_str())) {
-      fs::create_directory(complete_file_string.c_str(), error);
-      if (error) {
-        RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Can't create folder in autosave");
-        return;
-      }
-    }
-
-    complete_file_string += "/" + map_file_name_;
+  std::string autosave_dir = map_file_path_ + "/autosave/" + start_ss.str();
+  std::error_code error;
+  fs::create_directories(autosave_dir, error);
+  if (error) {
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"),
+                 "Can't create autosave folder %s: %s",
+                 autosave_dir.c_str(), error.message().c_str());
+    return;
   }
-  
-  QImageWriter imageWriter( QString::fromStdString( complete_file_string + ".tif" ));
+
+  std::string complete_file_string = autosave_dir + "/" + map_file_name_;
+  std::string tif_path = complete_file_string + ".tif";
+  std::string tfw_path = complete_file_string + ".tfw";
+
+  QImageWriter imageWriter( QString::fromStdString( tif_path ));
   imageWriter.setCompression( 1 );
 
-  bool success = imageWriter.write( image );
+  bool tif_success = imageWriter.write( image );
 
-  std::string tfw_file_name( complete_file_string + ".tfw" );
-  QFile tfwFile( QString::fromStdString( tfw_file_name ));
+  QFile tfwFile( QString::fromStdString( tfw_path ));
+  bool tfw_success = tfwFile.open( QIODevice::WriteOnly );
 
-  tfwFile.open( QIODevice::WriteOnly );
+  if (tfw_success) {
+    QTextStream out( &tfwFile );
 
-  QTextStream out( &tfwFile );
+    float resolution_geo = resolution / resolutionFactorf;
 
-  float resolution_geo = resolution / resolutionFactorf;
+    QString resolution_string;
+    resolution_string.setNum( resolution_geo, 'f', 10 );
 
-  QString resolution_string;
-  resolution_string.setNum( resolution_geo, 'f', 10 );
+    //positive x resolution
+    out << resolution_string << "\n";
 
-  //positive x resolution
-  out << resolution_string << "\n";
+    QString zero_string;
+    zero_string.setNum( 0.0f, 'f', 10 );
 
-  QString zero_string;
-  zero_string.setNum( 0.0f, 'f', 10 );
+    //rotation, translation
+    out << zero_string << "\n" << zero_string << "\n";
 
-  //rotation, translation
-  out << zero_string << "\n" << zero_string << "\n";
+    //negative y resolution
+    out << "-" << resolution_string << "\n";
 
-  //negative y resolution
-  out << "-" << resolution_string << "\n";
+    QString top_left_string_x;
+    QString top_left_string_y;
 
-  QString top_left_string_x;
-  QString top_left_string_y;
+    Eigen::Vector2f zero_geo_w( world_geo_transformer_.getC1Coords((geoTiffSizePixels.array() + 1).cast<float>()));
 
-  //Eigen::Vector2f zero_map_w = world_map_transformer_.getC1Coords(Eigen::Vector2f::Zero());
-  Eigen::Vector2f zero_geo_w( world_geo_transformer_.getC1Coords((geoTiffSizePixels.array() + 1).cast<float>()));
+    top_left_string_x.setNum( -zero_geo_w.y(), 'f', 10 );
+    top_left_string_y.setNum( zero_geo_w.x(), 'f', 10 );
 
-
-  top_left_string_x.setNum( -zero_geo_w.y(), 'f', 10 );
-  top_left_string_y.setNum( zero_geo_w.x(), 'f', 10 );
-
-  out << top_left_string_x << "\n" << top_left_string_y << "\n";
-
-  tfwFile.close();
-
-  if ( !success )
-  {
-    RCLCPP_INFO(rclcpp::get_logger("GeotiffWriter"), "Writing image with file %s failed with error %s", complete_file_string.c_str(),
-              imageWriter.errorString().toStdString().c_str());
+    out << top_left_string_x << "\n" << top_left_string_y << "\n";
+    out.flush();
+    tfw_success = (out.status() == QTextStream::Ok) && tfwFile.flush() && (tfwFile.error() == QFile::NoError);
+    tfwFile.close();
   }
-  else
+
+  if ( !tif_success || !tfw_success )
   {
-    RCLCPP_INFO(rclcpp::get_logger("GeotiffWriter"), "Successfully wrote geotiff to %s", complete_file_string.c_str());
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"),
+                 "Writing geotiff %s failed (tif=%d, tfw=%d): %s",
+                 complete_file_string.c_str(),
+                 static_cast<int>(tif_success),
+                 static_cast<int>(tfw_success),
+                 imageWriter.errorString().toStdString().c_str());
+    return;
+  }
+
+  RCLCPP_INFO(rclcpp::get_logger("GeotiffWriter"), "Successfully wrote geotiff to %s", complete_file_string.c_str());
+
+  // Atomically publish latest snapshot to <map_file_path_>/map.tif and map.tfw
+  std::string tmp_tif = map_file_path_ + "/.map.tif.tmp";
+  std::string tmp_tfw = map_file_path_ + "/.map.tfw.tmp";
+  std::string final_tif = map_file_path_ + "/map.tif";
+  std::string final_tfw = map_file_path_ + "/map.tfw";
+
+  fs::copy_file(tif_path, tmp_tif, fs::copy_options::overwrite_existing, error);
+  if (error) {
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Failed staging %s: %s", tmp_tif.c_str(), error.message().c_str());
+    return;
+  }
+  fs::copy_file(tfw_path, tmp_tfw, fs::copy_options::overwrite_existing, error);
+  if (error) {
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Failed staging %s: %s", tmp_tfw.c_str(), error.message().c_str());
+    fs::remove(tmp_tif, error);
+    return;
+  }
+
+  fs::rename(tmp_tif, final_tif, error);
+  if (error) {
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Failed publishing %s: %s", final_tif.c_str(), error.message().c_str());
+    return;
+  }
+  fs::rename(tmp_tfw, final_tfw, error);
+  if (error) {
+    RCLCPP_ERROR(rclcpp::get_logger("GeotiffWriter"), "Failed publishing %s: %s", final_tfw.c_str(), error.message().c_str());
+    return;
   }
 }
 
@@ -663,7 +679,7 @@ void GeotiffWriter::drawArrow( QPainter &painter )
 
   painter.save();
 
-  QBrush tmpBrush( QColor( 255, 200, 0 ));
+  QBrush tmpBrush( QColor( 0, 240, 0 ));
   QPen tmpPen( Qt::NoPen );
   painter.setBrush( tmpBrush );
   painter.setPen( tmpPen );

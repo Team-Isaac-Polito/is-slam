@@ -18,7 +18,10 @@ find_package(rclcpp REQUIRED)
 ## Build ##
 ###########
 
-add_library(is_geotiff_plugins SHARED src/trajectory_geotiff_plugin.cpp)
+add_library(is_geotiff_plugins SHARED
+  src/trajectory_geotiff_plugin.cpp
+  src/marker_geotiff_plugin.cpp
+)
 ament_target_dependencies(is_geotiff_plugins
   visualization_msgs
   geometry_msgs
